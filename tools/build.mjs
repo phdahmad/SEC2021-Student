@@ -12,6 +12,7 @@ import {
 } from '../src/crypto.js';
 import { SRC, REPO, dataDir, distDir, assertSeparate, readCsv, readJson, writeJson, fail, argValue } from './lib.mjs';
 import { guard, ALLOWED_PAGE_FILES } from './guard.mjs';
+import { readTeacher } from './teacher.mjs';
 
 const PAD_STEP = 64 * 1024;
 const KINDS = ['activity', 'quiz', 'assignment', 'lab', 'midterm', 'project', 'practical', 'final'];
@@ -96,6 +97,30 @@ export function studentView(data, { roster, catalog, results }, student, built) 
   return { view, blobs };
 }
 
+// The teacher's bundle: every student's marks at a glance, and the key material that
+// opens each student's bundle of this build. Same size as the others. View only.
+// masters: Map(student id -> master), locators: { id: locator }
+export async function writeTeacherBundle({ teacher, data, dist, loaded, built, deploySalt, iterations, padTo, masters, locators }) {
+  if (loaded.roster.some((s) => s.id === teacher.id)) fail('teacher.csv: this ID belongs to a student');
+  const students = loaded.roster.map((s) => {
+    const { view } = studentView(data, loaded, s, built);
+    return {
+      id: s.id, name: s.name, section: s.section, loc: locators[s.id], key: toHex(masters.get(s.id)),
+      items: view.items.filter((i) => i.state === 'published')
+        .map(({ id, title, titleAr, status, score, max, graded }) => ({ id, title, titleAr, status, score: score ?? null, max, graded })),
+      earned: round2(view.categories.reduce((t, c) => t + c.earned, 0)),
+      outOf: round2(view.categories.reduce((t, c) => t + c.outOf, 0)),
+    };
+  });
+  const view = { schema: 1, role: 'teacher', built, course: loaded.catalog.course, teacher: { id: teacher.id }, students };
+  const plain = packPayload(view, [], padTo);
+  if (plain.length !== padTo) fail('The teacher list is larger than a student bundle.');
+  const master = await deriveMaster(teacher.id, teacher.token, deploySalt, iterations);
+  const loc = await locatorOf(master);
+  fs.writeFileSync(path.join(dist, 'bundles', loc + '.bin'), await encryptBundle(master, loc, plain));
+  return loc;
+}
+
 function copyPage(dist) {
   fs.mkdirSync(path.join(dist, 'bundles'), { recursive: true });
   for (const rel of ALLOWED_PAGE_FILES) {
@@ -137,7 +162,7 @@ export async function build({ data, dist, iterations = ITERATIONS, log = console
 
   cleanDist(dist);
   copyPage(dist);
-  const locators = {};
+  const locators = {}, masters = new Map();
   let n = 0;
   for (const p of prepared) {
     const token = loaded.tokens.get(p.s.id);
@@ -145,9 +170,12 @@ export async function build({ data, dist, iterations = ITERATIONS, log = console
     const loc = await locatorOf(master);
     const bundle = await encryptBundle(master, loc, packPayload(p.view, p.blobs, padTo));
     fs.writeFileSync(path.join(dist, 'bundles', loc + '.bin'), bundle);
-    locators[p.s.id] = loc;
+    locators[p.s.id] = loc; masters.set(p.s.id, master);
     if (++n % 10 === 0) log(`  encrypted ${n}/${prepared.length}`);
   }
+  const teacher = readTeacher(data);
+  const teacherLocator = teacher
+    ? await writeTeacherBundle({ teacher, data, dist, loaded, built, deploySalt, iterations, padTo, masters, locators }) : null;
   const bundleSize = padTo + 33 + 16;
   writeJson(path.join(dist, 'meta.json'), { schema: 1, deploySalt: toHex(deploySalt), iterations, built, bundleSize });
 
@@ -157,9 +185,9 @@ export async function build({ data, dist, iterations = ITERATIONS, log = console
     fail('Guard failed — output deleted:\n  - ' + problems.join('\n  - '));
   }
   writeJson(path.join(data, 'deploy-state.json'), {
-    built, deploySalt: toHex(deploySalt), iterations, padTo, bundleSize, locators,
+    built, deploySalt: toHex(deploySalt), iterations, padTo, bundleSize, locators, teacherLocator,
   });
-  log(`Built ${prepared.length} bundles of ${(bundleSize / 1024).toFixed(0)} KB each into ${dist}. Guard passed.`);
+  log(`Built ${prepared.length} student bundles${teacher ? ' and the teacher bundle' : ''} of ${(bundleSize / 1024).toFixed(0)} KB each into ${dist}. Guard passed.`);
   return { locators, deploySalt, padTo };
 }
 

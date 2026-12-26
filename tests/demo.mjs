@@ -32,5 +32,6 @@ reviewed[draft[0].id] = { ...reviewed[draft[0].id], sq: [[4, 4], [4, 2, 1]] };
 fs.writeFileSync(path.join(data, 'batches/MID/MID.review.json'), JSON.stringify({ batch: 'MID', savedAt: new Date().toISOString(), students: reviewed }, null, 2));
 run('tools/results-from-review.mjs', '--batch', 'MID', '--data', data, '--approve', 'Approved for the fake demo');
 run('tools/review-page.mjs', '--batch', 'MID', '--data', data);
+run('tools/teacher.mjs', '--data', data);
 run('tools/build.mjs', '--data', data, '--out', dist);
 console.log(`\nDemo ready:\n  data: ${data}\n  dist: ${dist}`);

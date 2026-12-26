@@ -18,6 +18,7 @@ work, feedback and scanned sheets.
 | Command | What it does |
 |---|---|
 | `node tools/tokens.mjs` | Gives an access code to every student who has none |
+| `node tools/teacher.mjs [--new-code]` | Creates the teacher's own sign-in (`teacher.csv`: ID + 24-character code, never printed) |
 | `node tools/build.mjs` | Encrypts all bundles into `dist/` and runs the guard |
 | `node tools/guard.mjs` | Checks `dist/` again |
 | `node tools/reissue.mjs --id <ID>` | New code for one student; re-encrypts only that bundle |
@@ -62,3 +63,13 @@ The review page keeps the marks the sheet earned and tags granted items «كام
 that counts has the grant applied. The student sees a card with each group's marks before and
 after, the total before and after, and the share of the course grade before and after.
 
+## Teacher sign-in (view only)
+
+With `teacher.csv` in the data folder, the build adds one more bundle, the same size as the others.
+Signing in on the portal with the teacher ID and code lists all students with their marks and opens
+each student's page as the student sees it. The bundle holds the list and the key material of that
+build for each student bundle, never a student code; student codes are not changed. Whoever has the
+teacher code sees everyone's work: replace it with `--new-code`, then build and publish.
+Marks are edited only in the local review pages.
+
+Check: `python tests/teacher-check.py <data> <dist> <shots>` on a fake demo.

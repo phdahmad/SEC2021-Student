@@ -274,3 +274,45 @@ test('guard also catches two neighbouring name parts', async () => {
   fs.appendFileSync(path.join(dist, 'index.html'), parts[1] + ' ' + parts[2]);
   assert.ok(guard(dist, FAKE, { minIterations: IT }).length > 0);
 });
+
+test('teacher sign-in: view of all students, no student code inside, survives a reissue, code never printed', async () => {
+  const { data, dist } = makeData();
+  const before = fs.readFileSync(path.join(data, 'tokens.csv'), 'utf8');
+  let r = run(['tools/teacher.mjs', '--data', data]);
+  assert.equal(r.status, 0, r.stderr);
+  const T = readCsv(path.join(data, 'teacher.csv'))[0], code = T.token.replace(/-/g, '');
+  assert.equal(code.length, 24);
+  assert.ok(!r.stdout.includes(T.token) && !r.stdout.includes(code), 'the code is not printed');
+  assert.equal(run(['tools/teacher.mjs', '--data', data]).status, 0);
+  assert.equal(readCsv(path.join(data, 'teacher.csv'))[0].token, T.token, 'running again changes nothing');
+  assert.equal(fs.readFileSync(path.join(data, 'tokens.csv'), 'utf8'), before, 'student codes untouched');
+
+  await build({ data, dist, iterations: 1000, log: quiet });
+  const files = fs.readdirSync(path.join(dist, 'bundles'));
+  assert.equal(files.length, FAKE.length + 1);
+  assert.equal(new Set(files.map((f) => fs.statSync(path.join(dist, 'bundles', f)).size)).size, 1, 'the teacher bundle is not recognisable by size');
+  const check = async () => {
+    const got = await login(dist, T.id, T.token);
+    assert.equal(got.data.role, 'teacher');
+    assert.deepEqual(got.data.students.map((s) => s.id), FAKE.map((s) => s.id));
+    const text = JSON.stringify(got.data).replace(/-/g, '');
+    for (const tok of Object.values(tokensOf(data))) assert.ok(!text.includes(tok.replace(/-/g, '')), 'no student code in the teacher bundle');
+    for (const s of got.data.students) {
+      const v = unpackPayload(await decryptBundle(fromHex(s.key), s.loc, fs.readFileSync(path.join(dist, 'bundles', s.loc + '.bin')))).data;
+      assert.equal(v.student.id, s.id);
+      for (const it of s.items) assert.equal(v.items.find((x) => x.id === it.id).score ?? null, it.score);
+    }
+  };
+  await check();
+  const own = tokensOf(data)[FAKE[0].id];
+  assert.equal((await login(dist, FAKE[0].id, own)).data.role, undefined, 'a student still gets only a student page');
+  assert.equal(await login(dist, T.id, own), null);
+  assert.equal(await login(dist, FAKE[0].id, T.token), null);
+
+  r = run(['tools/reissue.mjs', '--id', FAKE[0].id, '--data', data, '--out', dist]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!r.stdout.includes(tokensOf(data)[FAKE[0].id]), 'a reissued code is not printed');
+  assert.equal(fs.readdirSync(path.join(dist, 'bundles')).length, FAKE.length + 1);
+  await check();
+  assert.equal(run(['tools/verify-dist.mjs', '--data', data, '--out', dist]).status, 0);
+});

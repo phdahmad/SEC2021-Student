@@ -1,21 +1,22 @@
 // SEC2021 · My Work — student page. Everything happens in this browser:
 // the code + ID unlock one encrypted bundle; nothing is sent anywhere.
 import {
-  ITERATIONS, normalizeId, normalizeToken, fromHex,
+  ITERATIONS, TEACHER_TOKEN_LEN, normalizeId, normalizeToken, fromHex,
   deriveMaster, locatorOf, decryptBundle, unpackPayload,
-} from './crypto.js?v=3';
-import { createViewer } from './viewer.js?v=3';
-import { t, getLang, applyLang } from './i18n.js?v=3';
+} from './crypto.js?v=4';
+import { createViewer } from './viewer.js?v=4';
+import { t, getLang, applyLang } from './i18n.js?v=4';
 
 const IDLE_MS = 15 * 60 * 1000;
 const THEME_KEY = 'sec2021_portal_theme';
 const KIND_ORDER = ['quiz', 'midterm', 'assignment', 'project', 'practical', 'lab', 'final', 'activity'];
 
 const $ = (id) => document.getElementById(id);
-const views = { login: $('loginView'), home: $('homeView'), item: $('itemView') };
+const views = { login: $('loginView'), teacher: $('teacherView'), home: $('homeView'), item: $('itemView') };
 const viewer = createViewer({ pageOf: (i, n) => t('pageOf', i, n), scannedOf: (i, n) => t('scannedOf', i, n) });
 let current = { view: 'login', id: null };
-let session = null;   // { data, blobs, urls: Map }
+let session = null;   // the open student page: { data, blobs, urls: Map }
+let teacher = null;   // teacher sign-in only: { data, open: Map(student id -> session) }
 let idleTimer = null;
 
 // ---------- small DOM helper (text only — never innerHTML with data) ----------
@@ -59,8 +60,10 @@ const titleOf = (it, tag, attrs = {}) => (getLang() === 'ar' && it.titleAr
 applyLang();
 $('langBtn').addEventListener('click', () => {
   applyLang(getLang() === 'ar' ? 'en' : 'ar');
+  if (teacher) renderTeacher();
   if (session && current.view === 'home') renderHome();
   if (session && current.view === 'item') renderItem(current.id);
+  renderTeacherBar(current.view);
 });
 
 // ---------- theme ----------
@@ -81,6 +84,7 @@ function show(name) {
   current.view = name;
   for (const [k, el] of Object.entries(views)) el.hidden = k !== name;
   $('signOutBtn').hidden = name === 'login';
+  renderTeacherBar(name);
   document.body.classList.toggle('signed-in', name !== 'login');
   window.scrollTo(0, 0);
   $('main').focus({ preventScroll: true });
@@ -90,8 +94,8 @@ function show(name) {
 const form = $('loginForm'), btn = $('loginBtn'), err = $('loginError'), notice = $('loginNotice');
 
 $('code').addEventListener('input', (e) => {
-  // friendly grouping: XXXX-XXXX-XXXX while typing
-  const raw = e.target.value.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 12);
+  // friendly grouping: XXXX-XXXX-XXXX while typing (the teacher code is longer)
+  const raw = e.target.value.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, TEACHER_TOKEN_LEN);
   const grouped = raw.match(/.{1,4}/g)?.join('-') ?? '';
   if (grouped !== e.target.value) e.target.value = grouped;
 });
@@ -102,11 +106,19 @@ form.addEventListener('submit', async (e) => {
   btn.disabled = true;
   btn.querySelector('.btn-label').textContent = t('opening');
   try {
-    session = await unlock($('sid').value, $('code').value);
+    const opened = await unlock($('sid').value, $('code').value);
     form.reset();
-    renderHome();
-    history.replaceState({ view: 'home' }, '');
-    show('home');
+    if (opened.data.role === 'teacher') {
+      teacher = { data: opened.data, open: new Map() };
+      renderTeacher();
+      history.replaceState({ view: 'teacher' }, '');
+      show('teacher');
+    } else {
+      session = opened;
+      renderHome();
+      history.replaceState({ view: 'home' }, '');
+      show('home');
+    }
     armIdle();
   } catch (ex) {
     if (ex && ex.message === 'offline') {
@@ -143,7 +155,7 @@ async function unlock(rawId, rawCode) {
   try { plain = await decryptBundle(master, loc, new Uint8Array(await res.arrayBuffer())); } catch { throw new Error('denied'); }
   master.fill(0);
   const { data, blobs } = unpackPayload(plain);
-  if (data.student?.id !== id) throw new Error('denied');
+  if ((data.role === 'teacher' ? data.teacher?.id : data.student?.id) !== id) throw new Error('denied');
   return { data, blobs, urls: new Map() };
 }
 
@@ -157,10 +169,10 @@ function blobUrl(i) {
 
 function signOut(reason) {
   if (viewer.isOpen()) viewer.hide();
-  if (session) for (const u of session.urls.values()) URL.revokeObjectURL(u);
-  session = null;
+  for (const s of new Set([session, ...(teacher?.open.values() ?? [])])) if (s) for (const u of s.urls.values()) URL.revokeObjectURL(u);
+  session = null; teacher = null;
   clearTimeout(idleTimer);
-  views.home.replaceChildren(); views.item.replaceChildren();
+  views.teacher.replaceChildren(); views.home.replaceChildren(); views.item.replaceChildren();
   form.reset(); err.hidden = true;
   notice.hidden = !reason; notice.textContent = reason ?? '';
   history.replaceState(null, '');
@@ -170,16 +182,98 @@ $('signOutBtn').addEventListener('click', () => signOut());
 
 function armIdle() {
   clearTimeout(idleTimer);
-  if (session) idleTimer = setTimeout(() => signOut(t('idle')), IDLE_MS);
+  if (session || teacher) idleTimer = setTimeout(() => signOut(t('idle')), IDLE_MS);
 }
 for (const ev of ['pointerdown', 'keydown', 'scroll', 'touchstart']) addEventListener(ev, armIdle, { passive: true });
 
-addEventListener('popstate', (e) => {
-  if (!session) return;
+addEventListener('popstate', async (e) => {
+  if (!session && !teacher) return;
   if (viewer.isOpen()) viewer.hide();
+  if (teacher) {
+    if (!e.state?.sid) { session = null; show('teacher'); return; }
+    if (!(await selectStudent(e.state.sid))) return;
+  }
   if (e.state?.view === 'item') renderItem(e.state.id, false);
   else { show('home'); }
 });
+
+// ---------- teacher sign-in: all students, and each student's own page ----------
+// Opens the student's own bundle with the key material in the teacher bundle.
+async function selectStudent(id) {
+  const s = teacher?.data.students.find((x) => x.id === id);
+  if (!s) return false;
+  const holder = teacher;
+  if (!holder.open.has(id)) {
+    try {
+      const res = await fetch(`bundles/${s.loc}.bin`, { cache: 'no-store' });
+      if (!res.ok) throw new Error('missing');
+      const { data, blobs } = unpackPayload(await decryptBundle(fromHex(s.key), s.loc, await res.arrayBuffer()));
+      if (data.student?.id !== id) throw new Error('mismatch');
+      holder.open.set(id, { data, blobs, urls: new Map() });
+    } catch {
+      if (teacher !== holder) return false;
+      session = null; renderTeacher(t('teacherOpenError')); show('teacher');
+      return false;
+    }
+  }
+  if (teacher !== holder) return false;   // signed out while loading
+  session = holder.open.get(id);
+  renderHome();
+  return true;
+}
+let selecting = false;
+async function openStudent(id, replace = false) {
+  if (selecting) return;
+  selecting = true;
+  try {
+    if (!(await selectStudent(id))) return;
+    history[replace ? 'replaceState' : 'pushState']({ view: 'home', sid: id }, '');
+    show('home');
+  } finally { selecting = false; }
+}
+
+function renderTeacher(error) {
+  const { students, course } = teacher.data;
+  const columns = students[0]?.items ?? [];
+  const frac = (a, b) => h('bdi', { dir: 'ltr' }, `${fmt(a)} / ${fmt(b)}`);
+  const cell = (label, value) => h('span', { class: 'st-cell' }, h('span', { class: 'st-label' }, label), h('span', { class: 'st-val' }, value));
+  const mean = (list) => (list.length ? Math.round(list.reduce((a, b) => a + b, 0) / list.length * 100) / 100 : null);
+  const cells = (scores, total) => h('span', { class: 'st-marks' }, scores, h('span', { class: 'st-total' }, total));
+
+  const rows = students.map((s) => h('li', {}, h('button', { type: 'button', class: 'st-row', onclick: () => openStudent(s.id) },
+    h('span', { class: 'st-who' }, h('bdi', { class: 'st-name', dir: 'rtl', lang: 'ar' }, s.name), h('bdi', { class: 'mono st-id', dir: 'ltr' }, s.id)),
+    cells(s.items.map((i) => cell(titleOf(i, 'span'), i.status === 'graded' ? frac(i.score, i.max) : t('status')[i.status])),
+      cell(t('teacherTotal'), frac(s.earned, s.outOf))))));
+
+  const avg = h('div', { class: 'st-row st-avg' }, h('span', { class: 'st-who' }, h('span', { class: 'st-name' }, t('teacherAverage'))),
+    cells(columns.map((c) => {
+      const m = mean(students.map((s) => s.items.find((i) => i.id === c.id)).filter((i) => i?.status === 'graded').map((i) => i.score));
+      return cell(titleOf(c, 'span'), m == null ? '—' : frac(m, c.max));
+    }), cell(t('teacherTotal'), h('bdi', { dir: 'ltr' }, fmt(mean(students.map((s) => s.earned)) ?? 0)))));
+
+  views.teacher.replaceChildren(
+    h('div', { class: 'hello' },
+      h('p', { class: 'eyebrow' }, h('bdi', { dir: 'ltr' }, course?.code ?? 'SEC2021'), ' · ', t('teacherEyebrow')),
+      h('h1', { id: 'teacherTitle' }, t('teacherTitle')),
+      h('p', { class: 'hello-meta' }, h('span', {}, t('teacherCount', students.length)), h('span', {}, t('teacherHint')))),
+    ...(error ? [h('div', { class: 'alert st-error', role: 'alert' }, error)] : []),
+    h('ul', { class: 'st-list' }, rows), avg);
+}
+
+function renderTeacherBar(name) {
+  const bar = $('teacherBar');
+  const on = !!teacher && !!session && (name === 'home' || name === 'item');
+  bar.hidden = !on;
+  if (!on) { bar.replaceChildren(); return; }
+  const list = teacher.data.students, i = list.findIndex((s) => s.id === session.data.student.id);
+  const step = (j, label, d) => h('button', { type: 'button', class: 'st-step', disabled: !list[j], 'aria-label': label, title: label,
+    onclick: () => openStudent(list[j].id, true) }, svg(d));
+  bar.setAttribute('aria-label', t('teacherEyebrow'));
+  bar.replaceChildren(
+    h('button', { type: 'button', class: 'st-all', onclick: () => { session = null; history.pushState({ view: 'teacher' }, ''); show('teacher'); } }, t('teacherBack')),
+    h('span', { class: 'st-now' }, h('span', { class: 'st-label' }, t('teacherViewing')), h('bdi', { dir: 'rtl', lang: 'ar' }, list[i].name)),
+    h('span', { class: 'st-steps' }, step(i - 1, t('teacherPrev'), 'M15 5l-7 7 7 7'), h('bdi', { dir: 'ltr' }, `${i + 1} / ${list.length}`), step(i + 1, t('teacherNext'), 'M9 5l7 7-7 7')));
+}
 
 // ---------- home ----------
 function chip(status) { return h('span', { class: `chip ${status}` }, t('status')[status] ?? status); }
@@ -226,7 +320,7 @@ function itemCard(it) {
     it.status === 'graded' && h('span', { class: 'item-score' }, h('bdi', { dir: 'ltr' }, `${fmt(it.score)} / ${fmt(it.max)}`)));
   return h('li', {}, h('button', {
     type: 'button', class: 'item-btn', disabled: !open,
-    onclick: () => { history.pushState({ view: 'item', id: it.id }, ''); renderItem(it.id); },
+    onclick: () => { history.pushState({ view: 'item', id: it.id, sid: teacher ? session.data.student.id : undefined }, ''); renderItem(it.id); },
   },
   titleOf(it, 'span', { class: 'item-title' }),
   sub && h('span', { class: 'item-sub' }, sub),

@@ -1,5 +1,7 @@
 // Re-issues the access code of ONE student and re-encrypts only that student's
 // bundle in dist/. Every other bundle stays byte-for-byte unchanged.
+// The teacher bundle (if any) is rewritten so it opens the new bundle.
+// The new code is written to tokens.csv and never printed.
 // The old bundle file is deleted, so the old code stops working once you publish.
 //
 // Usage: node tools/reissue.mjs --id 900000101 [--data <dataDir>] [--out dist]
@@ -11,7 +13,8 @@ import {
 } from '../src/crypto.js';
 import { dataDir, distDir, assertSeparate, readJson, writeJson, writeCsv, fail, argValue, today } from './lib.mjs';
 import { readTokens, appendLog, TOKEN_COLUMNS } from './tokens.mjs';
-import { loadData, studentView } from './build.mjs';
+import { loadData, studentView, writeTeacherBundle } from './build.mjs';
+import { readTeacher } from './teacher.mjs';
 import { guard } from './guard.mjs';
 
 const data = dataDir();
@@ -49,6 +52,17 @@ const oldLoc = state.locators[id];
 fs.writeFileSync(path.join(dist, 'bundles', loc + '.bin'), bundle);
 if (oldLoc && oldLoc !== loc) fs.rmSync(path.join(dist, 'bundles', oldLoc + '.bin'), { force: true });
 
+const newLocators = { ...state.locators, [id]: loc };
+const teacher = readTeacher(data);
+let teacherLocator = null;
+if (state.teacherLocator) fs.rmSync(path.join(dist, 'bundles', state.teacherLocator + '.bin'), { force: true });
+if (teacher) {
+  const masters = new Map([[id, master]]);
+  for (const s of loaded.roster) if (s.id !== id) masters.set(s.id, await deriveMaster(s.id, loaded.tokens.get(s.id), fromHex(state.deploySalt), state.iterations));
+  teacherLocator = await writeTeacherBundle({ teacher, data, dist, loaded, built: state.built, deploySalt: fromHex(state.deploySalt),
+    iterations: state.iterations, padTo: state.padTo, masters, locators: newLocators });
+}
+
 const problems = guard(dist, loaded.roster, { minIterations: state.iterations });
 if (problems.length) fail('Guard failed:\n  - ' + problems.join('\n  - '));
 
@@ -57,6 +71,7 @@ row.token = formatToken(t);
 row.issued = today();
 writeCsv(path.join(data, 'tokens.csv'), rows, TOKEN_COLUMNS);
 appendLog(data, [{ date: today(), id, action: 'reissued', note: 'old code revoked' }]);
-state.locators[id] = loc;
+state.locators = newLocators;
+state.teacherLocator = teacherLocator;
 writeJson(statePath, state);
-console.log(`New code for ${id}: ${formatToken(t)}\nOnly this student's bundle changed. Publish to make the old code stop working.`);
+console.log(`New code for …${id.slice(-3)} written to tokens.csv.\nNo other student's bundle changed. Publish to make the old code stop working.`);

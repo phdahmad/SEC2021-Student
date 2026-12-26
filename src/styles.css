@@ -302,3 +302,43 @@ input[dir="ltr"] { text-align: left; }
 .adj-table tr.up td:nth-of-type(2) { color: var(--ok-ink); font-weight: 700; }
 .adj-table tfoot th, .adj-table tfoot td { font-weight: 700; border-bottom: 0; }
 .adj-table tfoot td:nth-of-type(2) { color: var(--ok-ink); }
+
+/* ---------- teacher sign-in: list of students, and the bar over a student's page ---------- */
+.st-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.st-row {
+  width: 100%; text-align: start; color: inherit; padding: 14px 16px; display: grid; gap: 10px 20px; align-items: center;
+  background: var(--surface); border: 1px solid var(--line); border-inline-start: 4px solid var(--accent); border-radius: 12px; box-shadow: var(--shadow);
+}
+button.st-row { cursor: pointer; }
+button.st-row:hover { border-color: var(--primary); border-inline-start-color: var(--accent); }
+.st-avg { margin-top: 14px; background: var(--surface-2); border-inline-start-color: var(--line); box-shadow: none; }
+.st-who { display: grid; gap: 2px; min-width: 0; justify-items: start; }
+.st-name { font-weight: 700; }
+.st-id { font-family: var(--mono); font-size: .86rem; color: var(--muted); }
+.st-marks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; }
+.st-marks > .st-total { display: grid; }
+.st-cell { display: grid; gap: 1px; min-width: 0; }
+.st-label { font-size: .78rem; color: var(--muted); font-weight: 400; }
+.st-val { font-weight: 700; font-variant-numeric: tabular-nums; }
+.st-total .st-val { color: var(--ok-ink); }
+.st-error { margin-bottom: 14px; }
+.teacher-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 18px; padding: 8px 12px;
+  background: var(--mark-bg); color: var(--mark-ink); border-radius: 12px;
+}
+.teacher-bar[hidden] { display: none; }
+.teacher-bar .st-label { display: block; color: inherit; }
+.st-now { flex: 1 1 10rem; font-weight: 700; min-width: 0; }
+.st-all, .st-step { min-height: 44px; border: 1px solid currentColor; border-radius: 10px; background: transparent; color: inherit; cursor: pointer; font-weight: 700; }
+.st-all { padding: 0 14px; }
+.st-step { width: 44px; display: inline-grid; place-items: center; }
+.st-step[disabled] { opacity: .35; cursor: default; }
+.st-step svg { stroke: currentColor; }
+[dir="rtl"] .st-step svg { transform: scaleX(-1); }
+.st-steps { display: inline-flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+@media (min-width: 760px) {
+  .st-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr); }
+  .st-marks { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); grid-template-columns: none; }
+}
+/* a mark such as 36.5 / 40 or a range such as 13–16 never breaks over two lines */
+.score-box .big, .st-val bdi, .adj-table th bdi bdi { white-space: nowrap; }

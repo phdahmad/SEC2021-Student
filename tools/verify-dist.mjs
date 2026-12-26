@@ -10,10 +10,14 @@
 //     and each page image is the same bytes as the file in the data folder;
 //   * a wrong code (one character changed) opens nothing;
 //   * the next student's code opens nothing with this student's ID.
+// If there is a teacher sign-in: its bundle opens with the teacher's code only, lists
+// exactly the roster with the approved scores, opens each student's own bundle, and
+// holds no student code.
 // Also: every bundle in dist/bundles belongs to a roster student (no stray bundles).
 import fs from 'node:fs';
 import path from 'node:path';
 import { dataDir, argValue, readCsv, fail } from './lib.mjs';
+import { readTeacher } from './teacher.mjs';
 import { deriveMaster, locatorOf, decryptBundle, unpackPayload, normalizeId, normalizeToken, fromHex, ALPHABET } from '../src/crypto.js';
 
 const DATA = dataDir();
@@ -71,8 +75,32 @@ for (const [n, st] of roster.entries()) {
   if (other && normalizeId(other.id) !== id && (await open(id, tokens[normalizeId(other.id)])).payload) say('another student’s code opens a bundle with this ID');
   console.log(`  ${mask(id)}: opens, ${v.items.filter((x) => x.status === 'graded').length} marked items, ${images} page images match`);
 }
+const teacher = readTeacher(DATA);
+if (teacher) {
+  const say = (msg) => problems.push('teacher: ' + msg);
+  const { loc, payload } = await open(teacher.id, teacher.token);
+  used.add(loc);
+  if (payload?.data.role !== 'teacher') say('the teacher bundle does not open');
+  else {
+    const T = payload.data.students;
+    if (T.map((s) => s.id).join() !== roster.map((r) => normalizeId(r.id)).join()) say('the list differs from roster.csv');
+    const text = JSON.stringify(payload.data).replace(/-/g, '');
+    if (Object.values(tokens).some((c) => text.includes(c.replace(/-/g, '')))) say('the bundle holds a student code');
+    for (const s of T) {
+      for (const it of s.items) { const rec = recOf(it.id, s.id); if ((rec?.score ?? null) !== it.score) say(`${mask(s.id)} ${it.id}: score differs`); }
+      try {
+        const v = unpackPayload(await decryptBundle(fromHex(s.key), s.loc, fs.readFileSync(path.join(DIST, 'bundles', s.loc + '.bin')))).data;
+        if (v.student.id !== s.id) say(`${mask(s.id)}: opens a different student`);
+      } catch { say(`${mask(s.id)}: page does not open`); }
+    }
+    const c = teacher.token, wrong = c.slice(0, -1) + ALPHABET[(ALPHABET.indexOf(c.at(-1)) + 1) % ALPHABET.length];
+    if ((await open(teacher.id, wrong)).payload) say('a wrong code opens the bundle');
+    if ((await open(teacher.id, tokens[normalizeId(roster[0].id)])).payload) say('a student code opens the teacher bundle');
+    console.log(`  teacher: opens, ${T.length} students listed, every student page opens from it`);
+  }
+}
 const files = fs.readdirSync(path.join(DIST, 'bundles')).map((f) => f.replace(/\.bin$/, ''));
 const stray = files.filter((f) => !used.has(f));
-if (stray.length) problems.push(`${stray.length} bundle(s) in dist/bundles belong to no roster student`);
+if (stray.length) problems.push(`${stray.length} bundle(s) in dist/bundles belong to nobody`);
 if (problems.length) { console.error('\nPROBLEMS:\n  ' + problems.join('\n  ')); process.exit(1); }
 console.log(`\nAll ${roster.length} bundles open with their own codes only, and match the approved results.`);
